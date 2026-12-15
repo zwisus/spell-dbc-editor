@@ -12,9 +12,204 @@ import traceback
 from tkinter import messagebox, ttk
 
 import spell_dbc_core as core
+import spell_enums
+
+_DESC_HINT = ("提示：带下拉菜单的字段可直接选择枚举（显示「值 · 中文名 (C++ 枚举名)」）；"
+              "位掩码字段点「选择…」勾选多项。聚焦或选中字段后，这里显示该枚举的中文说明。")
+
 
 def _is_long_text_item(item):
     return item["kind"] == "dbc" and 138 <= item["field"] <= 154
+
+
+class FlagPickerDialog(tk.Toplevel):
+    """位标志勾选弹窗：复选框列表 + 说明，确定后返回整数值（allow_all 时可返回 -1）。"""
+
+    def __init__(self, parent, title, spec, current, flags_items=None, note="", allow_all=False):
+        super().__init__(parent)
+        self.result = None
+        self.spec = spec
+        self.items = list(flags_items if flags_items is not None else spec["items"])
+        self._extra_bits = 0
+        self._vars = []
+        self._cbs = []
+        self.var_extra = None
+        self.theme = parent.theme
+        t = self.theme
+        c = t.c
+        px = t.px
+
+        self.title(title)
+        self.configure(bg=c["bg"])
+        self.transient(parent)
+        try:
+            self.grab_set()
+        except Exception:
+            pass
+        t.center_window(self, 760, 640, parent=parent, min_w=580, min_h=420)
+
+        head = tk.Frame(self, bg=c["card"], highlightbackground=c["border"], highlightthickness=1)
+        head.pack(fill="x", padx=px(12), pady=(px(10), px(6)))
+        hin = tk.Frame(head, bg=c["card"])
+        hin.pack(fill="x", padx=px(12), pady=px(8))
+        tk.Label(hin, text=spec["title"], bg=c["card"], fg=c["fg"], font=t.font_section,
+                 anchor="w").pack(anchor="w")
+        sub = spec.get("note") or ""
+        if note and note != sub:
+            sub = (sub + "\n" + note) if sub else note
+        self.lbl_sub = tk.Label(hin, text=sub or "勾选需要的标志位；数值为各位相加。",
+                                bg=c["card"], fg=c["muted"], font=t.font_small, anchor="w",
+                                justify="left", wraplength=px(700))
+        self.lbl_sub.pack(anchor="w", pady=(px(3), 0))
+
+        all_init = bool(allow_all) and spell_enums.norm32(current) == 0xFFFFFFFF
+        self.var_all = tk.BooleanVar(value=all_init)
+        if allow_all:
+            top = tk.Frame(self, bg=c["bg"])
+            top.pack(fill="x", padx=px(14), pady=(0, px(4)))
+            tk.Checkbutton(top, text="任意 / 全部（值 = -1，0xFFFFFFFF）",
+                           variable=self.var_all, command=self._toggle_all,
+                           bg=c["bg"], fg=c["fg"], activebackground=c["bg"],
+                           activeforeground=c["fg"], selectcolor=c["card"],
+                           font=t.font, highlightthickness=0, bd=0, anchor="w").pack(side="left")
+
+        wrap = tk.Frame(self, bg=c["bg"])
+        wrap.pack(fill="both", expand=True, padx=px(12), pady=(0, px(6)))
+        self.canvas = tk.Canvas(wrap, bg=c["card"], highlightthickness=1,
+                                highlightbackground=c["border"])
+        vsb = ttk.Scrollbar(wrap, orient="vertical", command=self.canvas.yview,
+                            style="Card.Vertical.TScrollbar")
+        self.canvas.configure(yscrollcommand=vsb.set)
+        vsb.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        inner = tk.Frame(self.canvas, bg=c["card"])
+        win = self.canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(win, width=e.width))
+        self.bind("<MouseWheel>", self._on_wheel)
+
+        picked, extra = spell_enums.decode_flags(self.items, current)
+        picked_vals = {it[0] for it in picked}
+        inner.columnconfigure(0, weight=1)
+        r = 0
+        for it in self.items:
+            val, cpp, zh, desc = it
+            var = tk.BooleanVar(value=(val in picked_vals))
+            self._vars.append((var, val, it))
+            row = tk.Frame(inner, bg=c["card"])
+            row.grid(row=r, column=0, sticky="ew", padx=px(8), pady=px(2))
+            cb = tk.Checkbutton(row, text="%s (%s)" % (zh, cpp), variable=var,
+                                bg=c["card"], fg=c["fg"], activebackground=c["card"],
+                                activeforeground=c["fg"], selectcolor="#ffffff",
+                                font=t.font, anchor="w", highlightthickness=0, bd=0,
+                                padx=0, pady=0)
+            cb.pack(side="left")
+            if desc:
+                tk.Label(row, text="— " + desc, bg=c["card"], fg=c["muted"],
+                         font=t.font_small, anchor="w").pack(side="left", padx=(px(6), 0))
+            self._cbs.append(cb)
+            r += 1
+        if extra:
+            self._extra_bits = extra
+            self.var_extra = tk.BooleanVar(value=True)
+            row = tk.Frame(inner, bg=c["card"])
+            row.grid(row=r, column=0, sticky="ew", padx=px(8), pady=px(2))
+            cb = tk.Checkbutton(row, text="保留未定义位 0x%X" % extra, variable=self.var_extra,
+                                bg=c["card"], fg=c["warn"], activebackground=c["card"],
+                                activeforeground=c["warn"], selectcolor="#ffffff",
+                                font=t.font, anchor="w", highlightthickness=0, bd=0,
+                                padx=0, pady=0)
+            cb.pack(side="left")
+            self._cbs.append(cb)
+            r += 1
+
+        bar = tk.Frame(self, bg=c["bg"])
+        bar.pack(fill="x", padx=px(12), pady=(0, px(12)))
+        ttk.Button(bar, text="全选", command=self.on_select_all).pack(side="left")
+        ttk.Button(bar, text="清空", command=self.on_clear).pack(side="left", padx=px(6))
+        self.lbl_preview = ttk.Label(bar, text="", style="Muted.TLabel")
+        self.lbl_preview.pack(side="left", padx=px(10))
+        ttk.Button(bar, text="取消", command=self.on_cancel).pack(side="right")
+        ttk.Button(bar, text="确定", style="Accent.TButton", command=self.on_ok).pack(
+            side="right", padx=(0, px(8)))
+        self.bind("<Return>", lambda e: self.on_ok())
+        self.bind("<Escape>", lambda e: self.on_cancel())
+        self.protocol("WM_DELETE_WINDOW", self.on_cancel)
+        for var, _v, _it in self._vars:
+            var.trace_add("write", lambda *a: self._update_preview())
+        if self.var_extra is not None:
+            self.var_extra.trace_add("write", lambda *a: self._update_preview())
+        if all_init:
+            self._toggle_all()
+        self._update_preview()
+
+    def _on_wheel(self, e):
+        try:
+            self.canvas.yview_scroll(int(-e.delta / 120), "units")
+        except Exception:
+            pass
+
+    def _toggle_all(self):
+        on = bool(self.var_all.get())
+        for cb in self._cbs:
+            try:
+                cb.configure(state="disabled" if on else "normal")
+            except Exception:
+                pass
+        self._update_preview()
+
+    def _collect(self):
+        if self.var_all.get():
+            return -1
+        val = 0
+        for var, bit, _it in self._vars:
+            if var.get():
+                val |= bit
+        if self.var_extra is not None and self.var_extra.get():
+            val |= self._extra_bits
+        return val
+
+    def _update_preview(self):
+        if self.var_all.get():
+            self.lbl_preview.configure(text="当前值 = -1（任意）")
+            return
+        val = self._collect()
+        self.lbl_preview.configure(
+            text="当前值 %d (0x%X)：%s" % (val, val & 0xFFFFFFFF,
+                                         spell_enums.format_flags(self.items, val)))
+
+    def on_select_all(self):
+        if self.var_all.get():
+            self.var_all.set(False)
+            self._toggle_all()
+        for var, _bit, _it in self._vars:
+            var.set(True)
+        if self.var_extra is not None:
+            self.var_extra.set(True)
+
+    def on_clear(self):
+        if self.var_all.get():
+            self.var_all.set(False)
+            self._toggle_all()
+        for var, _bit, _it in self._vars:
+            var.set(False)
+        if self.var_extra is not None:
+            self.var_extra.set(False)
+
+    def on_ok(self):
+        self.result = self._collect()
+        self._close()
+
+    def on_cancel(self):
+        self.result = None
+        self._close()
+
+    def _close(self):
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        self.destroy()
 
 
 class SpellEditorDialog(tk.Toplevel):
@@ -80,6 +275,8 @@ class SpellEditorDialog(tk.Toplevel):
         self.btn_copy.pack(side="left", padx=px(6))
         if self.is_new:
             self.btn_copy.configure(state="disabled")
+        ttk.Button(bar, text="技能书页签…", command=self.on_open_sla).pack(
+            side="left", padx=(0, px(6)))
         ttk.Button(bar, text="还原修改", command=self.on_reload).pack(side="left", padx=px(6))
         ttk.Button(bar, text="重新加载", command=self.on_reload_disk).pack(side="left")
         ttk.Button(bar, text="关闭", command=self.on_close).pack(side="left", padx=px(6))
@@ -87,6 +284,16 @@ class SpellEditorDialog(tk.Toplevel):
         self.lbl_status.pack(side="right")
         self.lbl_hint = ttk.Label(bar, text="", style="Muted.TLabel")
         self.lbl_hint.pack(side="left", padx=px(8))
+
+        desc_card = tk.Frame(self, bg=c["accent_soft"], highlightbackground=c["border"],
+                             highlightthickness=1)
+        desc_card.pack(fill="x", padx=px(14), pady=(0, px(6)))
+        self.lbl_desc = tk.Label(desc_card, text=_DESC_HINT, bg=c["accent_soft"],
+                                 fg=c["accent_soft_fg"], font=t.font_small, anchor="w",
+                                 justify="left", wraplength=px(900))
+        self.lbl_desc.pack(fill="x", padx=px(10), pady=px(6))
+        desc_card.bind("<Configure>",
+                       lambda e: self.lbl_desc.configure(wraplength=max(px(200), e.width - px(22))))
 
         wrap = ttk.Frame(self, style="Bar.TFrame")
         wrap.pack(fill="both", expand=True, padx=px(14), pady=(0, px(12)))
@@ -114,6 +321,14 @@ class SpellEditorDialog(tk.Toplevel):
         except Exception:
             pass
 
+    def _bind_combo_wheel(self, widget):
+        """滚轮落在只读下拉框上时只滚动外层页面，不改变下拉选中值（防误改枚举）。"""
+        def _on_wheel(event):
+            self._on_wheel(event)
+            return "break"
+
+        widget.bind("<MouseWheel>", _on_wheel)
+
     def _bind_percent(self, widget, is_text):
         """自己插入 %（半角/全角）：部分输入法下 Tk 默认插入会让光标左移。"""
         def _on_key(event):
@@ -132,6 +347,115 @@ class SpellEditorDialog(tk.Toplevel):
             return "break"
 
         widget.bind("<KeyPress>", _on_key, add="+")
+
+    # ---------------- 枚举下拉 / 位标志选择 ----------------
+    def _set_desc(self, text):
+        try:
+            self.lbl_desc.configure(text=text)
+        except Exception:
+            pass
+
+    def _on_combo_selected(self, rec):
+        w = rec["widget"]
+        it = rec.get("text_to_item", {}).get(w.get())
+        if it is not None:
+            rec["enum_value"] = it[0]
+        self._show_enum_desc(rec)
+
+    def _show_enum_desc(self, rec):
+        spec = rec.get("enum_spec")
+        if not spec:
+            return
+        item = rec["item"]
+        val = rec.get("enum_value")
+        it = None
+        for cand in rec.get("options", []):
+            if cand[0] == val:
+                it = cand
+                break
+        if it is None:
+            self._set_desc("%s — %s：值 %s（未知枚举值）" % (spec["title"], item["label"], val))
+            return
+        txt = "%s — %s：选中 %s" % (spec["title"], item["label"], spell_enums.option_text(it))
+        if it[3]:
+            txt += " — " + it[3]
+        if spec.get("note"):
+            txt += "\n说明：" + spec["note"]
+        self._set_desc(txt)
+
+    def _flag_items_for(self, rec):
+        spec = rec["enum_spec"]
+        if spec.get("dynamic") == "subclass":
+            cls_val = self._current_col_value("EquippedItemClass")
+            r = spell_enums.subclass_flags(cls_val)
+            if r is None:
+                return spec["items"]
+            return r[1]
+        return spec["items"]
+
+    def _show_flag_desc(self, rec):
+        spec = rec.get("enum_spec")
+        if not spec:
+            return
+        item = rec["item"]
+        text = rec["get"]()
+        try:
+            v = core._parse_int_text(text, item["label"])
+        except ValueError:
+            self._set_desc("%s — %s：当前输入不是整数（%r）" % (spec["title"], item["label"], text))
+            return
+        items = self._flag_items_for(rec)
+        summary = spell_enums.format_flags(items, v)
+        txt = "%s — %s：当前值 %s (0x%X) → %s" % (
+            spec["title"], item["label"], text.strip(), spell_enums.norm32(v), summary)
+        if spec.get("note"):
+            txt += "\n说明：" + spec["note"]
+        self._set_desc(txt)
+
+    def _current_col_value(self, col_name):
+        low = col_name.lower()
+        for rec in self.items:
+            it = rec["item"]
+            col = it.get("col")
+            if col is not None and 0 <= col < len(core.COL_NAMES) and \
+                    core.COL_NAMES[col].lower() == low:
+                try:
+                    return core.parse_editor_value(it, rec["get"]())
+                except Exception:
+                    return None
+        return None
+
+    def _open_flag_picker(self, rec):
+        spec = rec["enum_spec"]
+        item = rec["item"]
+        try:
+            cur = core.parse_editor_value(item, rec["get"]())
+        except ValueError:
+            messagebox.showwarning("当前值不是整数",
+                                   "请先把「%s」改成整数再打开选择器。" % item["label"],
+                                   parent=self)
+            return
+        flags_items = spec["items"]
+        note = spec.get("note", "")
+        if spec.get("dynamic") == "subclass":
+            cls_val = self._current_col_value("EquippedItemClass")
+            r = spell_enums.subclass_flags(cls_val)
+            if r is None:
+                messagebox.showinfo(
+                    "请先选择装备类型",
+                    "「装备子类掩码」的子类列表取决于「装备类型 · EquippedItemClass」。\n"
+                    "当前 EquippedItemClass = %s，没有对应的子类枚举。\n\n"
+                    "请先把它设为：武器(2) / 护甲(4) / 弹药(6) / 商品(7) / 箭袋(11) / 杂项(15)。"
+                    % (cls_val if cls_val is not None else "未读取到"), parent=self)
+                return
+            note, flags_items = r
+        dlg = FlagPickerDialog(self, "选择位标志 — " + item["label"], spec, cur,
+                               flags_items=flags_items, note=note,
+                               allow_all=bool(spec.get("allow_all")))
+        self.wait_window(dlg)
+        if dlg.result is not None:
+            rec["set"](str(dlg.result))
+            self._show_flag_desc(rec)
 
     # ---------------- 数据 → 表单 ----------------
     def _summary(self):
@@ -173,6 +497,7 @@ class SpellEditorDialog(tk.Toplevel):
         for child in self.inner.winfo_children():
             child.destroy()
         self.items = []
+        self._set_desc(_DESC_HINT)
 
         has_row = self.row is not None
         has_dbc = self.idx >= 0
@@ -232,14 +557,18 @@ class SpellEditorDialog(tk.Toplevel):
 
                 rec = {"item": item, "raw": raw, "initial": initial, "note": note,
                        "mismatch": mismatch, "widget": None,
-                       "get": None, "set": None}
+                       "get": None, "set": None, "enum_spec": None, "enum_value": None}
 
+                enum_id = item.get("enum")
+                spec = spell_enums.ENUMS.get(enum_id) if enum_id else None
+                grid_w = None
                 if item["kind"] == "id":
                     w = tk.Entry(inner, **entry_kw)
                     w.insert(0, text)
                     w.configure(state="readonly")
                     rec["get"] = w.get
                     rec["set"] = lambda val, widget=w: None
+                    grid_w = w
                 elif _is_long_text_item(item):
                     w = tk.Text(inner, height=3, wrap="word", font=t.font, bg=c["card"],
                                 fg=c["fg"], relief="flat", highlightthickness=1,
@@ -261,6 +590,91 @@ class SpellEditorDialog(tk.Toplevel):
                     rec["set"] = _text_set
                     w.bind("<MouseWheel>", lambda e: self._on_wheel(e))
                     self._bind_percent(w, True)
+                    grid_w = w
+                elif spec is not None and spec["kind"] == "single":
+                    # 单值枚举：只读下拉，显示「值 · 中文名 (C++ 名)」
+                    cur_int = initial if isinstance(initial, int) else None
+                    options = list(spec["items"])
+                    matched = None
+                    if cur_int is not None:
+                        matched = spell_enums.match_single(enum_id, cur_int)
+                    if matched is None:
+                        matched = (cur_int if cur_int is not None else 0, "UNKNOWN",
+                                   "未知值（保留原值）", "不在 CMaNGOS 1.12 枚举表中")
+                        options = [matched] + options
+                    display_list = [spell_enums.option_text(it) for it in options]
+                    text_to_item = {spell_enums.option_text(it): it for it in options}
+                    w = ttk.Combobox(inner, state="readonly", values=display_list, font=t.font,
+                                     style=("Warn.TCombobox" if mismatch else "TCombobox"))
+                    w.set(spell_enums.option_text(matched))
+                    rec["enum_spec"] = spec
+                    rec["enum_value"] = matched[0]
+                    rec["initial"] = matched[0]
+                    rec["options"] = options
+                    rec["text_to_item"] = text_to_item
+
+                    def _combo_get(r=rec):
+                        return str(r["enum_value"])
+
+                    def _combo_set(val, widget=w, r=rec, eid=enum_id):
+                        try:
+                            iv = int(str(val))
+                        except ValueError:
+                            iv = None
+                        it = spell_enums.match_single(eid, iv) if iv is not None else None
+                        if it is None:
+                            it = (val, "UNKNOWN", "未知值（保留原值）", "不在 CMaNGOS 1.12 枚举表中")
+                            disp = spell_enums.option_text(it)
+                            widget.configure(values=[disp] + list(widget.cget("values")))
+                            widget.set(disp)
+                            r["text_to_item"][disp] = it
+                            r["options"] = [it] + r["options"]
+                        else:
+                            widget.set(spell_enums.option_text(it))
+                        r["enum_value"] = it[0]
+
+                    rec["get"] = _combo_get
+                    rec["set"] = _combo_set
+                    w.bind("<<ComboboxSelected>>", lambda e, r=rec: self._on_combo_selected(r))
+                    w.bind("<FocusIn>", lambda e, r=rec: self._show_enum_desc(r))
+                    self._bind_combo_wheel(w)
+                    grid_w = w
+                elif spec is not None and spec["kind"] == "flags":
+                    # 位掩码：数字输入框 + 「选择…」勾选弹窗
+                    cell = tk.Frame(inner, bg=c["card"])
+                    w = tk.Entry(cell, **entry_kw)
+                    w.insert(0, text)
+                    disabled = (item["kind"] == "db" and not has_row)
+                    if mismatch:
+                        w.configure(bg=c["warn_bg"], highlightbackground="#e6c36a")
+                    if disabled:
+                        w.configure(state="disabled")
+                    w.pack(side="left", fill="x", expand=True)
+                    btn = ttk.Button(cell, text="选择…",
+                                     command=lambda r=rec: self._open_flag_picker(r))
+                    if disabled:
+                        btn.configure(state="disabled")
+                    btn.pack(side="left", padx=(px(4), 0))
+
+                    def _flags_get(widget=w):
+                        return widget.get()
+
+                    def _flags_set(val, widget=w, dis=disabled):
+                        if dis:
+                            return
+                        widget.delete(0, "end")
+                        widget.insert(0, str(val))
+
+                    rec["get"] = _flags_get
+                    rec["set"] = _flags_set
+                    rec["enum_spec"] = spec
+                    rec["cell"] = cell
+                    rec["btn"] = btn
+                    if not disabled:
+                        self._bind_percent(w, False)
+                        w.bind("<FocusIn>", lambda e, r=rec: self._show_flag_desc(r))
+                        w.bind("<KeyRelease>", lambda e, r=rec: self._show_flag_desc(r))
+                    grid_w = cell
                 else:
                     w = tk.Entry(inner, **entry_kw)
                     w.insert(0, text)
@@ -283,7 +697,15 @@ class SpellEditorDialog(tk.Toplevel):
                     rec["set"] = _entry_set
                     if not disabled:
                         self._bind_percent(w, False)
-                w.grid(row=r, column=1, sticky="ew", padx=px(6), pady=px(2), ipady=px(2))
+                    grid_w = w
+
+                if isinstance(grid_w, ttk.Combobox):
+                    grid_w.grid(row=r, column=1, sticky="ew", padx=px(6), pady=px(2))
+                elif grid_w is not w:
+                    grid_w.grid(row=r, column=1, sticky="ew", padx=px(6), pady=px(2))
+                else:
+                    grid_w.grid(row=r, column=1, sticky="ew", padx=px(6), pady=px(2),
+                                ipady=px(2))
                 rec["widget"] = w
 
                 color = c["muted"]
@@ -350,7 +772,7 @@ class SpellEditorDialog(tk.Toplevel):
             w.focus_set()
             self.canvas.yview_moveto(0)
             self.update_idletasks()
-            y = w.winfo_y()
+            y = w.winfo_rooty() - self.inner.winfo_rooty()
             total = max(1, self.inner.winfo_height())
             self.canvas.yview_moveto(max(0.0, min(1.0, y / float(total) - 0.15)))
         except Exception:
@@ -492,6 +914,14 @@ class SpellEditorDialog(tk.Toplevel):
             tips.append("只改了数据库字段，无需打包 MPQ。")
         messagebox.showinfo("保存成功", "已保存 %d 个字段。\n%s" % (n_changed, "\n".join(tips)),
                             parent=self)
+
+    # ---------------- 技能书页签（SkillLineAbility.dbc） ----------------
+    def on_open_sla(self):
+        """打开 SkillLineAbility.dbc 编辑器，自动按当前法术 ID 筛选。"""
+        try:
+            self.app.open_sla_dialog(self.sid)
+        except Exception as exc:
+            messagebox.showerror("打开 SkillLineAbility 编辑器失败", str(exc), parent=self)
 
     # ---------------- 复制为新技能 ----------------
     def on_copy_as_new(self):

@@ -39,6 +39,33 @@
 - 保存前自动备份 `Spell.dbc`；主界面勾选「同步后自动打包 MPQ」时保存后直接重打 MPQ
 - 保存后主界面的差异表、搜索索引自动刷新；SQL 改动需**重启 mangos-worldd** 才生效
 
+### 枚举下拉与位标志选择
+
+编辑器里 41 个枚举 / 位掩码字段不再需要手查 C++ 头文件：
+
+- **单值枚举**（`School`、`Dispel`、`Mechanic`、`Effect1-3`、`EffectApplyAuraName1-3`、`EffectImplicitTargetA/B1-3`、`PowerType`、`SpellFamilyName`、`DmgClass`、`PreventionType`、`CasterAuraState` / `TargetAuraState`、`EquippedItemClass` 等 25 个字段）是只读**下拉菜单**，每项显示 `值 · 中文名 (C++枚举名)`，例如 `6 · 施加光环 (SPELL_EFFECT_APPLY_AURA)`。不在枚举表里的旧值会显示为「未知值（保留原值）」，不会被改掉。
+- **位掩码枚举**（`Attributes` / `AttributesEx` / `Ex2` / `Ex3` / `Ex4`、`AttributesServerside`、`InterruptFlags`、`AuraInterruptFlags` / `ChannelInterruptFlags`、`ProcFlags`、`Stances` / `StancesNot`、`Targets`、`TargetCreatureType`、`EquippedItemSubClassMask`、`EquippedItemInventoryTypeMask` 等 16 个字段）仍是数字输入框，右侧多了「**选择…**」按钮：弹窗里勾选需要的位（中文名 + C++ 名 + 说明），底部实时显示 `当前值 X (0x..)：中文摘要`，确定后回填整数。输入框里未定义的位会以「保留未定义位」单独列出，不会丢失。
+  - `EquippedItemSubClassMask` 的勾选列表取决于 `EquippedItemClass`：武器(2) / 护甲(4) / 弹药(6) / 商品(7) / 箭袋(11) / 杂项(15) 各有一套子类；同时支持「任意 / 全部（值 = -1）」。`EquippedItemClass` 为 -1 时点「选择…」会提示先设置装备类型。
+- 编辑器顶部的浅蓝**说明栏**：光标进入字段（或下拉选择）时显示该字段的枚举标题、当前选中项的 C++ 名与说明、取值范围；位掩码字段显示当前值的十六进制与中文解码摘要（如 `327680 (0x50000) → 非变形形态、不收武器`）。
+- 枚举值全部取自 CMaNGOS Classic 1.12 源码头文件（`DBCEnums.h`、`SharedDefines.h`、`SpellDefines.h`、`SpellTargetDefines.h`、`SpellAuraDefines.h`、`ItemPrototype.h`），与同版本服务端一致。
+
+**维护**：枚举数据都在 `spell_enums.py`。`ENUMS` 定义每个枚举的条目（`值, C++名, 中文名, 说明`），`FIELD_ENUMS` 把编辑器列名映射到枚举 key；服务端版本升级导致枚举增删时，只改这个文件即可，不用碰编辑器代码。
+
+### SkillLineAbility.dbc 编辑器（技能书页签 · 仅 DBC）
+
+主界面新增标签页「**SkillLineAbility（技能书页签 · 仅 DBC）**」，用于编辑客户端 `SkillLineAbility.dbc`（15 字段 × 60 字节）。
+这张表决定法术在客户端技能书里的页签 / 技能线归属，**与 SQL `spell_template` 无关**，只写客户端 DBC，不连 MySQL。
+
+- **1.12 页签规则**：客户端按 `SkillLineAbility.dbc` 的 `skillId` 把法术放进对应技能线页签。圣骑士三个页签：`184 · 惩戒`、`267 · 防护`、`594 · 神圣`（名字来自同目录 `SkillLine.dbc`）。`SpellFamilyName` 只表示法术系，不决定页签。
+- **界面**：按技能线筛选 + 搜索（记录 ID / 法术 ID / 法术名 / 技能线名）；表格列：记录 ID、技能线、类型（职业页签/其他）、法术 ID、法术名（zhCN，来自 `Spell.dbc`）、职业限制、种族限制、学习方式、需求值、备注（后续法术 / 保留字段非 0）。
+- **操作**：`新增记录` / `编辑选中`（双击）/ `复制选中` / `删除选中`；改动先暂存在内存（高亮显示，状态栏统计 新增/修改/删除），点「**保存到 SkillLineAbility.dbc**」才写文件：
+  - 写前按勾选备份到 `dbc_backup\SkillLineAbility_YYYYmmdd_HHMMSS.dbc`
+  - 勾选「自动打包 MPQ」时保存后直接重打 `patch-3.MPQ`（包含 DBC 目录下全部 `.dbc`）
+  - 「撤销全部修改」/「重新加载」从磁盘恢复
+- **行编辑弹窗字段**：记录 ID（新增可改，编辑只读）、技能线（下拉，来自 `SkillLine.dbc`）、法术 ID（可点「选择法术…」从 `Spell.dbc` 按 ID/名称搜索）、职业限制 `classmask` / 种族限制 `racemask`（输入框 + 「选择…」勾选弹窗，0 = 不限）、学习方式 `learnOnGetSkill`（下拉：0 不自动 / 1 学会专业技能 / 2 学会种族或职业）、需求技能值 `req_skill_value`、后续法术 `forward_spellid`、技能上限 `max_value`、技能下限 `min_value`、训练点数 `reqtrainpoints`。保存时校验 ID 唯一、技能线/法术不能为 0；法术或技能线不在对应 DBC 里会提示确认。
+- **技能编辑器联动**：技能编辑器顶部按钮「**技能书页签…**」直接打开该编辑器并预填当前法术 ID（搜索框），方便给自定义技能加页签行（如把 50000 加入 `184 · 惩戒`，classmask=2 圣骑士）。
+- **生效**：客户端改完需重新打包 MPQ、删 `WDB\` 重新登录；服务端 `bin\dbc\SkillLineAbility.dbc` 是另一份副本（`IsSpellFitByClassAndRace()` 用它做职业/训练师过滤），需要时同步同一改动并重启 `mangos-worldd`。
+
 ### B. 在 Navicat 里批量改 SQL，再同步
 
 1. 在 Navicat 里改好 `classicmangos.spell_template`
@@ -114,7 +141,9 @@
 tools/dbc/
   SpellDbcTool.pyw        图形界面（tkinter，双击运行）
   启动SpellDbcTool.bat     启动器（pyw -3，避免弹控制台）
-  editor_dialog.py        技能编辑器窗口（SQL + DBC 同改）
+  editor_dialog.py        技能编辑器窗口（SQL + DBC 同改，含枚举下拉与位标志选择弹窗）
+  spell_enums.py          C++ 枚举数据（值/中文名/说明）与列名→枚举映射，供下拉和位标志弹窗使用
+  skill_line_ability.py   SkillLineAbility.dbc 编辑器（技能书页签/技能线归属，纯 DBC，不碰 SQL）
   ui_theme.py             界面主题（高 DPI 适配 / 配色 / ttk 样式 / 窗口居中缩放）
   spell_dbc_core.py       核心逻辑（顶部 DB_FIELDS 声明表 / 结构校验 / 对比 / 同步 / 编辑器布局 / 打包）
   spell_sync.py           命令行版（同一套 core，可脚本化）

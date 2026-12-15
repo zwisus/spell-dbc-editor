@@ -5,6 +5,9 @@ SpellDbcTool.pyw —— CMaNGOS Classic 1.12：spell_template(MySQL) ↔ Spell.d
 两种用法：
   1. 在 Navicat 里改好 spell_template → 扫描差异 → 同步并打包 → 进游戏
   2. 直接在「技能编辑器」里搜索技能，同时改 SQL 列和 DBC 字段（含说明/提示文本）→ 保存
+
+另附「SkillLineAbility（技能书页签 · 仅 DBC）」标签页：编辑客户端 SkillLineAbility.dbc
+（技能书页签/技能线归属），不访问 MySQL。
 """
 import json
 import os
@@ -23,6 +26,7 @@ for p in (HERE, os.path.join(HERE, "vendor")):
 import spell_dbc_core as core  # noqa: E402
 import ui_theme  # noqa: E402
 from editor_dialog import SpellEditorDialog, ask_new_spell_id  # noqa: E402
+from skill_line_ability import SkillLineAbilityPanel, SkillLineAbilityDialog  # noqa: E402
 
 ui_theme.enable_dpi_awareness()
 
@@ -172,6 +176,7 @@ class App(tk.Tk):
 
         # 标签页
         nb = ttk.Notebook(self)
+        self.nb = nb
         nb.pack(fill="both", expand=True, padx=px(16), pady=(0, px(8)))
         tab_pad = (px(10), px(8))
 
@@ -215,6 +220,13 @@ class App(tk.Tk):
         sb0.pack(side="right", fill="y")
         self.tree_edit.bind("<Double-1>", self.on_edit_selected)
 
+        # ---- 标签页：SkillLineAbility（技能书页签 · 仅 DBC，不访问 SQL）----
+        tab_sla = ttk.Frame(nb, style="Card.TFrame", padding=tab_pad)
+        nb.add(tab_sla, text="SkillLineAbility（技能书页签 · 仅 DBC）")
+        self._tab_sla = tab_sla
+        self.sla_panel = SkillLineAbilityPanel(tab_sla, self)
+        self.sla_panel.pack(fill="both", expand=True)
+
         # ---- 标签页 1：数值差异 ----
         tab1 = ttk.Frame(nb, style="Card.TFrame", padding=tab_pad)
         nb.add(tab1, text="数值差异")
@@ -257,6 +269,7 @@ class App(tk.Tk):
         for tree in (self.tree_edit, self.tree_diff, self.tree_new):
             tree.tag_configure("odd", background=c["row_alt"])
             tree.tag_configure("even", background=c["card"])
+        nb.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
         # 日志（深色终端风格）
         log_card = tk.Frame(self, bg=c["log_bg"])
@@ -297,6 +310,14 @@ class App(tk.Tk):
         idx = len(tree.get_children())
         tags = kw.pop("tags", ("odd",) if idx % 2 else ("even",))
         return tree.insert("", "end", values=values, tags=tags, **kw)
+
+    def _on_tab_changed(self, _event=None):
+        """切到 SkillLineAbility 标签页时按需加载（纯 DBC，不连数据库）。"""
+        try:
+            if self.nb.select() == str(self._tab_sla):
+                self.sla_panel.on_refresh()
+        except Exception:
+            pass
 
     # ---------------- 小工具 ----------------
     def _db_args(self):
@@ -498,6 +519,16 @@ class App(tk.Tk):
             self.log(traceback.format_exc())
             messagebox.showerror("打开编辑器失败", str(exc))
 
+    def open_sla_dialog(self, spell_id=None):
+        """打开 SkillLineAbility.dbc 编辑弹窗（可预填某个法术，用于从技能编辑器跳转）。"""
+        try:
+            dlg = SkillLineAbilityDialog(self, initial_spell=spell_id)
+            dlg.focus_set()
+        except Exception as exc:
+            self.log("打开 SkillLineAbility 编辑器失败：%s" % exc)
+            self.log(traceback.format_exc())
+            messagebox.showerror("打开 SkillLineAbility 编辑器失败", str(exc))
+
     def on_editor_saved(self, sid):
         """编辑器保存后刷新主界面缓存与差异表。"""
         self.dbc_index = None
@@ -641,10 +672,15 @@ class App(tk.Tk):
         return out
 
     # ---------------- 同步并打包 ----------------
-    def _backup_dbc(self, client_dir, dbc_path):
+    def _backup_dbc(self, client_dir, dbc_path, prefix="Spell"):
         bdir = os.path.join(client_dir, "dbc_backup")
         os.makedirs(bdir, exist_ok=True)
-        dst = os.path.join(bdir, "Spell_%s.dbc" % time.strftime("%Y%m%d_%H%M%S"))
+        base = "%s_%s" % (prefix, time.strftime("%Y%m%d_%H%M%S"))
+        dst = os.path.join(bdir, base + ".dbc")
+        n = 1
+        while os.path.exists(dst):
+            dst = os.path.join(bdir, "%s_%d.dbc" % (base, n))
+            n += 1
         shutil.copy2(dbc_path, dst)
         return dst
 
@@ -715,6 +751,19 @@ class App(tk.Tk):
         self.log("回读校验：Spell.dbc records=%d fields=%d recsize=%d" % (records, fields, recsize))
         for sid, ok in found.items():
             self.log("  校验技能 %d 在 MPQ 中：%s" % (sid, "存在" if ok else "缺失!"))
+        # 其它一起打包的 DBC（目前是 SkillLineAbility.dbc）也回读确认
+        for extra in ("SkillLineAbility.dbc",):
+            if not os.path.isfile(os.path.join(dbc_dir, extra)):
+                continue
+            try:
+                r = core.verify_dbc_in_patch(out_path, extra)
+            except Exception as exc:
+                self.log("  回读校验 %s 失败：%s" % (extra, exc))
+                continue
+            if r is None:
+                self.log("  回读校验 %s：缺失!" % extra)
+            else:
+                self.log("  回读校验 %s：records=%d fields=%d recsize=%d" % (extra, r[0], r[1], r[2]))
 
     def on_pack_only(self):
         try:

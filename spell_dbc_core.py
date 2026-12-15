@@ -27,6 +27,8 @@ spell_dbc_core.py —— CMaNGOS Classic (1.12.1 / build 5875) spell_template �
 import os
 import struct
 
+import spell_enums
+
 # ============================================================================
 # 唯一需要跟着 CMaNGOS 改的地方：DB_FIELDS
 # ----------------------------------------------------------------------------
@@ -650,6 +652,23 @@ def verify_patch(mpq_path, check_ids=()):
     return records, fields, recsize, found
 
 
+def verify_dbc_in_patch(mpq_path, dbc_name):
+    """从 MPQ 回读指定 DBFilesClient\\<dbc_name> 的文件头，返回 (records, fields, recsize)；
+    MPQ 里没有该文件返回 None。"""
+    import mpq as mpqmod
+    archive = mpqmod.MPQArchive(mpq_path)
+    try:
+        raw = archive.read_file("DBFilesClient\\" + dbc_name)
+    except Exception:
+        return None
+    if len(raw) < 20:
+        raise ValueError("MPQ 里的 %s 太小" % dbc_name)
+    magic, records, fields, recsize, _strsize = struct.unpack("<4sIIII", raw[:20])
+    if magic != b"WDBC":
+        raise ValueError("MPQ 里的 %s 头不对" % dbc_name)
+    return records, fields, recsize
+
+
 # ======================= 字段元数据（编辑器用） =======================
 DBC_FIELD_NAMES = [""] * DBC_FIELDS
 for _col, _fields in MAPPING:
@@ -769,8 +788,12 @@ def _mk_item(kind, label, col=None, field=None, fields=None):
             "float" if field in DBC_FLOAT_FIELDS else "int")
     else:
         itype = "int"
+    col_name = None
+    if col is not None and 0 <= col < len(COL_NAMES):
+        col_name = COL_NAMES[col]
+    enum_id = spell_enums.get_field_enum(col_name, field)
     return {"kind": kind, "label": label, "col": col, "field": field,
-            "fields": fields, "type": itype}
+            "fields": fields, "type": itype, "enum": enum_id}
 
 
 def _build_editor_layout():

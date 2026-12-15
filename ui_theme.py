@@ -168,6 +168,32 @@ class Theme:
                lightcolor=[("focus", c["accent"])],
                darkcolor=[("focus", c["accent"])])
 
+        st.configure("TCombobox", fieldbackground="#ffffff", background=c["card"],
+                     foreground=c["fg"], bordercolor=c["border"], lightcolor=c["border"],
+                     darkcolor=c["border"], arrowcolor=c["muted"], relief="solid",
+                     borderwidth=1, padding=(px(6), px(3)), arrowsize=px(13),
+                     insertcolor=c["fg"], selectbackground="#ffffff", selectforeground=c["fg"])
+        st.map("TCombobox",
+               fieldbackground=[("disabled", c["disabled_bg"]), ("readonly", "#ffffff")],
+               foreground=[("disabled", c["muted"]), ("readonly", c["fg"])],
+               selectbackground=[("readonly", "#ffffff")],
+               selectforeground=[("readonly", c["fg"])],
+               bordercolor=[("focus", c["accent"])],
+               lightcolor=[("focus", c["accent"])],
+               darkcolor=[("focus", c["accent"])],
+               arrowcolor=[("active", c["accent"])])
+        try:
+            self.root.option_add("*TCombobox*Listbox.font", self.font)
+            self.root.option_add("*TCombobox*Listbox.background", "#ffffff")
+            self.root.option_add("*TCombobox*Listbox.foreground", c["fg"])
+            self.root.option_add("*TCombobox*Listbox.selectBackground", c["select"])
+            self.root.option_add("*TCombobox*Listbox.selectForeground", c["fg"])
+        except Exception:
+            pass
+        st.configure("Warn.TCombobox", fieldbackground=c["warn_bg"])
+        st.map("Warn.TCombobox",
+               fieldbackground=[("disabled", c["disabled_bg"]), ("readonly", c["warn_bg"])])
+
         st.configure("TCheckbutton", background=c["card"], foreground=c["fg"], font=self.font,
                      focuscolor=c["card"], indicatorcolor="#ffffff",
                      indicatorbackground="#ffffff", padding=(px(2), px(3)))
